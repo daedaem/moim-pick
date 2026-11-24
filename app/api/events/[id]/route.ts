@@ -12,7 +12,8 @@ import {
   readBody,
   sha256,
 } from "@/lib/api";
-import { blockedFor, bumpHostEvents } from "@/lib/blocks";
+import { blockedFor, bumpHostEvents, todayInSeoul } from "@/lib/blocks";
+import { buildCandidates, parseYmd } from "@/lib/dates";
 import { eventSlots, normalizeUnavailable, slotKey } from "@/lib/slots";
 import { isStation } from "@/lib/stations";
 import { getStore } from "@/lib/store";
@@ -139,8 +140,49 @@ export async function PATCH(request: Request, ctx: Ctx) {
     if (!(await canManage(request, event, store)))
       return fail("모임장만 바꿀 수 있어요.", 403);
 
-    // 모임 정보 바꾸기 (이름, 예상 인원)
-    if (typeof body.title === "string" || "expected" in body) {
+    // 모임 정보 바꾸기 (이름, 예상 인원, 후보 기간)
+    if (
+      typeof body.title === "string" ||
+      "expected" in body ||
+      "period" in body
+    ) {
+      if (body.period && typeof body.period === "object") {
+        const period = body.period as Record<string, unknown>;
+        const start = typeof period.start === "string" ? period.start : "";
+        const end = typeof period.end === "string" ? period.end : "";
+        const weekdays = Array.isArray(period.weekdays)
+          ? [
+              ...new Set(
+                period.weekdays.filter(
+                  (d): d is number => Number.isInteger(d) && d >= 0 && d <= 6,
+                ),
+              ),
+            ]
+          : [];
+        const s = parseYmd(start);
+        const e = parseYmd(end);
+        if (!s || !e) return fail("시작일과 종료일을 골라 주세요.");
+        if (s > e) return fail("종료일이 시작일보다 빨라요.");
+        if (end < todayInSeoul())
+          return fail("이미 지난 날짜예요. 기간을 다시 골라 주세요.");
+        const span = Math.round((e.getTime() - s.getTime()) / 86_400_000) + 1;
+        if (span > LIMITS.rangeDaysMax)
+          return fail(
+            `기간은 최대 ${LIMITS.rangeDaysMax}일까지 잡을 수 있어요.`,
+          );
+        if (weekdays.length === 0) return fail("요일을 하나 이상 골라 주세요.");
+        const dates = buildCandidates(start, end, weekdays);
+        if (dates.length === 0)
+          return fail("이 기간에는 고른 요일에 해당하는 날이 없어요.");
+        if (event.confirmed && !dates.includes(event.confirmed.date))
+          return fail(
+            "확정한 날이 새 기간에 없어요. 확정을 취소한 뒤 바꿔 주세요.",
+            409,
+          );
+        // 응답에 남아 있는 '안 되는 시간' 중 새 기간에 없는 것은 보여 줄 때 걸러진다
+        event.dates = dates;
+        event.weekdays = weekdays;
+      }
       if (typeof body.title === "string") {
         const title = cleanLine(body.title);
         if (!title) return fail("모임 이름을 입력해 주세요.");

@@ -10,6 +10,8 @@ export type MoimEvent = {
   /** 받는 시간대. 값이 없는 예전 모임은 저녁 하나로 본다 */
   slots?: Slot[];
   createdAt: number;
+  /** 후보에 넣은 요일 (0=일 … 6=토). 예전 모임에는 없다 */
+  weekdays?: number[];
   /** 모임장이 예상하는 참여 인원 (선택). "8명 중 5명 응답"처럼 보여 준다 */
   expected?: number;
   /** 첫 화면에서 이름으로 검색되게 할지 (값이 없으면 허용) */

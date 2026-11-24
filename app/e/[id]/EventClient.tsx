@@ -19,7 +19,13 @@ import NearbyFood from "@/app/components/NearbyFood";
 import StationPicker from "@/app/components/StationPicker";
 import StationsPicker from "@/app/components/StationsPicker";
 import { FOODS, popularFoods, popularStations, stationsOf } from "@/lib/places";
-import { formatKorean, formatShort } from "@/lib/dates";
+import {
+  formatKorean,
+  formatShort,
+  parseYmd,
+  WEEKDAY_LABELS,
+} from "@/lib/dates";
+import { bestSplit } from "@/lib/split";
 import {
   deviceToken,
   forgetEvent,
@@ -132,6 +138,18 @@ function clearDraft(eventId: string) {
 }
 
 const subscribeNever = () => () => {};
+const WEEKDAY_ORDER = [1, 2, 3, 4, 5, 6, 0];
+/**
+ * 모임의 후보 요일 (0=일 … 6=토). 저장된 값이 없으면(예전 모임) 날짜에서 짐작한다.
+ * 일주일이 안 되는 기간에 하루도 안 빠지고 이어져 있으면 요일을 가리지 않은 것으로 본다.
+ */
+function weekdaysOf(event: { dates: string[]; weekdays?: number[] }): number[] {
+  if (event.weekdays?.length) return [...event.weekdays];
+  const days = event.dates.map((d) => parseYmd(d)?.getTime() ?? 0);
+  const span = Math.round((days[days.length - 1] - days[0]) / 86_400_000) + 1;
+  if (span < 7 && span === days.length) return [0, 1, 2, 3, 4, 5, 6];
+  return [...new Set(event.dates.map((d) => parseYmd(d)?.getUTCDay() ?? 0))];
+}
 
 /** 다른 참여자에게 보일 가린 이름 (서버와 같은 규칙): "김민수" → "김*수" */
 function maskLabel(name: string): string {
@@ -175,6 +193,9 @@ export default function EventClient() {
     () => false,
   );
   const [editExpected, setEditExpected] = useState(""); // 바꾸는 중인 예상 인원
+  const [editStart, setEditStart] = useState(""); // 바꾸는 중인 후보 기간
+  const [editEnd, setEditEnd] = useState("");
+  const [editWeekdays, setEditWeekdays] = useState<number[]>([]);
   const [formError, setFormError] = useState("");
   const [toast, setToast] = useState("");
   const [picked, setPicked] = useState<string | null>(null);
@@ -570,6 +591,9 @@ export default function EventClient() {
   ).length;
   const withStation = responses.filter((r) => stationsOf(r).length > 0).length;
   const popular = popularStations(responses).slice(0, 3);
+  // 한 날에 다 못 모이면 두 번으로 나누는 조합을 제안한다 (지난 날·막힌 칸 제외)
+  const splitPlans =
+    total >= 3 && perfectDays === 0 ? bestSplit(responses, openKeys) : [];
   const popularFood = popularFoods(responses).slice(0, 3);
   const topFood = popularFood[0]?.[0] ?? "전체";
   const foodNote = popularFood.length
@@ -816,14 +840,34 @@ export default function EventClient() {
     const title = renaming.replace(/\s+/g, " ").trim();
     if (!title) return showToast("모임 이름을 입력해 주세요.");
     const nextExpected = editExpected ? Number(editExpected) : null;
-    if (title === event.title && nextExpected === (event.expected ?? null))
+    const periodChanged =
+      editStart !== event.dates[0] ||
+      editEnd !== event.dates[event.dates.length - 1] ||
+      [...editWeekdays].sort().join() !== weekdaysOf(event).sort().join();
+    if (
+      title === event.title &&
+      nextExpected === (event.expected ?? null) &&
+      !periodChanged
+    )
       return setRenaming(null);
     setSaving(true);
     try {
       const res = await fetch(`/api/events/${event.id}`, {
         method: "PATCH",
         headers: tokenHeaders(id),
-        body: JSON.stringify({ title, expected: nextExpected }),
+        body: JSON.stringify({
+          title,
+          expected: nextExpected,
+          ...(periodChanged
+            ? {
+                period: {
+                  start: editStart,
+                  end: editEnd,
+                  weekdays: editWeekdays,
+                },
+              }
+            : {}),
+        }),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -1675,6 +1719,70 @@ export default function EventClient() {
         </section>
       )}
 
+      {!confirmed && splitPlans.length > 0 && (
+        <section className="section tight">
+          <h2 className="section-title">나눠서 모이기</h2>
+          <p className="section-lead">
+            한 날에 다 모이기 어려워서, 두 번으로 나누면 가장 많이 올 수 있는
+            조합이에요.
+          </p>
+          {splitPlans.map((plan, i) => (
+            <div
+              className="card split"
+              key={plan.groups[0].key + plan.groups[1].key}
+            >
+              {splitPlans.length > 1 && (
+                <p className="split-title">{i === 0 ? "추천" : "다른 방법"}</p>
+              )}
+              {plan.groups.map((g) => {
+                const parsed = parseSlotKey(g.key)!;
+                const where = recommendMeetingPoints(
+                  responses
+                    .filter(
+                      (r) => g.names.includes(r.name) && stationsOf(r).length,
+                    )
+                    .map((r) => stationsOf(r)),
+                  1,
+                )[0]?.name;
+                return (
+                  <button
+                    type="button"
+                    className="split-group"
+                    key={g.key}
+                    onClick={() => {
+                      setPicked(parsed.date);
+                      setBarOff(true);
+                      document.getElementById("detail")?.scrollIntoView({
+                        behavior: "smooth",
+                        block: "start",
+                      });
+                    }}
+                  >
+                    <span className="split-when">
+                      {twoSlots
+                        ? formatSlot(parsed.date, parsed.slot)
+                        : formatKorean(parsed.date)}
+                      <b>{g.names.length}명</b>
+                    </span>
+                    <span className="split-names">{g.names.join(", ")}</span>
+                    {where && (
+                      <span className="split-where">
+                        {stationLabel(where)} 추천
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+              {plan.left.length > 0 && (
+                <p className="split-left">
+                  두 날 모두 어려운 사람: {plan.left.join(", ")}
+                </p>
+              )}
+            </div>
+          ))}
+        </section>
+      )}
+
       {total > 0 && (popular.length > 0 || popularFood.length > 0) && (
         <section className="section tight">
           <h2 className="section-title">모두의 취향</h2>
@@ -2060,9 +2168,12 @@ export default function EventClient() {
                 onClick={() => {
                   setRenaming(event.title);
                   setEditExpected(event.expected ? String(event.expected) : "");
+                  setEditStart(event.dates[0]);
+                  setEditEnd(event.dates[event.dates.length - 1]);
+                  setEditWeekdays(weekdaysOf(event));
                 }}
               >
-                모임 이름·인원 바꾸기
+                모임 이름·인원·후보 날짜 바꾸기
               </button>
             ) : (
               <form
@@ -2092,6 +2203,52 @@ export default function EventClient() {
                     )
                   }
                 />
+                <p className="field-label">후보 기간</p>
+                <div className="date-pair">
+                  <input
+                    className="input"
+                    type="date"
+                    value={editStart}
+                    aria-label="시작일"
+                    onChange={(e) => setEditStart(e.target.value)}
+                  />
+                  <input
+                    className="input"
+                    type="date"
+                    value={editEnd}
+                    min={editStart}
+                    aria-label="종료일"
+                    onChange={(e) => setEditEnd(e.target.value)}
+                  />
+                </div>
+                <div className="weekday-row">
+                  {WEEKDAY_ORDER.map((day) => {
+                    const on = editWeekdays.includes(day);
+                    return (
+                      <button
+                        type="button"
+                        key={day}
+                        className={`weekday${on ? " on" : ""}`}
+                        aria-pressed={on}
+                        aria-label={`${WEEKDAY_LABELS[day]}요일`}
+                        onClick={() =>
+                          setEditWeekdays((prev) =>
+                            on ? prev.filter((d) => d !== day) : [...prev, day],
+                          )
+                        }
+                      >
+                        {WEEKDAY_LABELS[day]}
+                      </button>
+                    );
+                  })}
+                </div>
+                {total > 0 && (
+                  <p className="manage-note">
+                    날짜를 새로 넣으면 이미 응답한 {total}명은 그 날이
+                    &lsquo;가능&rsquo;으로 표시돼요. 바꾼 뒤 다시 확인해 달라고
+                    알려 주세요.
+                  </p>
+                )}
                 <div className="btn-row">
                   <button
                     type="submit"

@@ -95,6 +95,7 @@ export async function POST(request: Request) {
       adminHash: await sha256(adminToken),
       searchable: body.searchable !== false,
       hostHash,
+      weekdays,
       ...(expected ? { expected } : {}),
     };
     await store.createEvent(event);

@@ -297,6 +297,70 @@ describe("모임", () => {
   });
 });
 
+describe("후보 날짜 바꾸기", () => {
+  it("모임장이 기간을 바꾸면 후보 날짜가 다시 만들어진다", async () => {
+    const token = await signupAs(signup, "period_host", "기간장", "3131");
+    const other = await signupAs(signup, "period_other", "기간남", "3232");
+    const { event } = await newEvent(token, "기간 시험");
+    const period = {
+      start: daysFromNow(10),
+      end: daysFromNow(12),
+      weekdays: [0, 1, 2, 3, 4, 5, 6],
+    };
+    const denied = await call(patchEvent, {
+      method: "PATCH",
+      id: event.id,
+      body: { period },
+      headers: host(other),
+    });
+    assert.equal(denied.status, 403);
+    const ok = await call(patchEvent, {
+      method: "PATCH",
+      id: event.id,
+      body: { period },
+      headers: host(token),
+    });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(ok.body.event.dates, [
+      daysFromNow(10),
+      daysFromNow(11),
+      daysFromNow(12),
+    ]);
+    assert.equal(ok.body.event.title, "기간 시험"); // 이름은 그대로
+    const bad = await call(patchEvent, {
+      method: "PATCH",
+      id: event.id,
+      body: { period: { ...period, weekdays: [] } },
+      headers: host(token),
+    });
+    assert.equal(bad.status, 400);
+  });
+
+  it("확정한 날이 빠지는 기간으로는 바꿀 수 없다", async () => {
+    const token = await signupAs(signup, "period_fix", "확정장", "3333");
+    const { event } = await newEvent(token, "확정 기간 시험");
+    await call(patchEvent, {
+      method: "PATCH",
+      id: event.id,
+      body: { confirmed: { date: event.dates[0], slot: "D", station: "" } },
+      headers: host(token),
+    });
+    const res = await call(patchEvent, {
+      method: "PATCH",
+      id: event.id,
+      body: {
+        period: {
+          start: daysFromNow(20),
+          end: daysFromNow(22),
+          weekdays: [0, 1, 2, 3, 4, 5, 6],
+        },
+      },
+      headers: host(token),
+    });
+    assert.equal(res.status, 409);
+  });
+});
+
 describe("응답", () => {
   it("한 기기에서 한 번만 응답하고, 같은 이름은 본인 기기에서만 고친다", async () => {
     const token = await signupAs(signup, "resp_host", "응답장", "3434");

@@ -2116,3 +2116,72 @@ span.cell.day {
 .slot-btn:not(.no):not(.locked) .slot-state {
   color: inherit;
 }
+
+/* 나눠서 모이기 */
+.section-lead {
+  margin: -4px 4px 12px;
+  font-size: 14px;
+  color: var(--sub);
+}
+
+.card.split {
+  display: grid;
+  gap: 10px;
+}
+
+.card.split + .card.split {
+  margin-top: 10px;
+}
+
+.split-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--blue);
+}
+
+.split-group {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  padding: 14px 16px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--field);
+  text-align: left;
+  color: var(--ink);
+}
+
+.split-when {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: 800;
+}
+
+.split-when b {
+  color: var(--blue);
+}
+
+.split-names {
+  font-size: 14px;
+  color: var(--sub);
+}
+
+.split-where {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--blue);
+}
+
+.split-left {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.date-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}

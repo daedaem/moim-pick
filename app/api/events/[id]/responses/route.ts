@@ -1,5 +1,6 @@
 import { FOODS } from "@/lib/places";
 import {
+  accountOf,
   canManage,
   cleanLine,
   EVENT_ID_PATTERN,
@@ -89,20 +90,25 @@ export async function PUT(request: Request, ctx: Ctx) {
     const deviceHash = /^[0-9a-f]{20,64}$/.test(deviceToken)
       ? await sha256(deviceToken)
       : "";
-    let meta = current ?? { editHash: "", deviceHash };
+    const manage = await canManage(request, event, store);
+    // 응답은 로그인한 계정으로만 한다 (모임장은 다른 사람 대신 입력할 수 있다)
+    const owner = await accountOf(request, store);
+    if (!owner && !manage) return fail("응답하려면 먼저 로그인해 주세요.", 401);
+    const myName = owner
+      ? await store.findNameByOwner(id, owner.hostHash)
+      : null;
+    // 모임장이 다른 사람 대신 적는 응답인지 (그 응답은 모임장 계정에 묶지 않는다)
+    const proxy = manage && body.proxy === true;
+
+    let meta = current ?? { editHash: "", deviceHash, ownerHash: "" };
     let editToken: string | undefined;
 
     if (current === null) {
-      const manage = await canManage(request, event, store);
-      // 한 기기에서는 한 번만 응답한다 (모임장은 다른 사람 대신 입력할 수 있다)
-      if (deviceHash && !manage) {
-        const already = await store.findNameByDevice(id, deviceHash);
-        if (already) {
-          return fail(
-            `이 기기에서는 이미 '${already}' 이름으로 응답했어요. 그 응답을 고쳐 주세요. 다른 사람이라면 본인 휴대폰에서 응답해 주세요.`,
-            409,
-          );
-        }
+      if (!proxy && myName) {
+        return fail(
+          `이미 '${myName}' 이름으로 응답했어요. 그 응답을 고쳐 주세요.`,
+          409,
+        );
       }
       if ((await store.countResponses(id)) >= LIMITS.participantsMax) {
         return fail(
@@ -110,36 +116,29 @@ export async function PUT(request: Request, ctx: Ctx) {
           409,
         );
       }
-      // 새 응답: 이 기기만 아는 수정 토큰을 발급한다
       editToken = newAdminToken();
-      // 모임장이 대신 입력한 응답은 모임장 기기에 묶지 않는다
       meta = {
         editHash: await sha256(editToken),
-        deviceHash: manage ? "" : deviceHash,
+        deviceHash: proxy ? "" : deviceHash,
+        ownerHash: proxy || !owner ? "" : owner.hostHash,
       };
-    } else if (
-      !(await mayChange(request, event, current.editHash, store)) &&
-      request.headers.get("x-claim") === "1"
-    ) {
-      // 다른 브라우저·기기에서 "내 응답이에요"로 들어온 경우: 본인 확인 수단이 없어 믿고 열어 준다.
-      // (카톡에서 응답하고 나중에 다른 브라우저로 열면 고칠 방법이 없던 문제)
-      // 단, 이 기기로 이미 다른 이름을 응답했다면 남의 응답까지 고치지는 못한다.
-      if (deviceHash) {
-        const already = await store.findNameByDevice(id, deviceHash);
-        if (already && already !== name) {
-          return fail(
-            `이 기기에서는 이미 '${already}' 이름으로 응답했어요. 그 응답을 고쳐 주세요.`,
-            409,
-          );
-        }
-      }
-      editToken = newAdminToken();
-      meta = { editHash: await sha256(editToken), deviceHash };
-    } else if (!(await mayChange(request, event, current.editHash, store))) {
-      return fail(
-        "이미 같은 이름으로 응답한 사람이 있어요. 다른 사람이라면 이름을 조금 다르게 적어 주세요. 본인이라면 응답했던 기기에서 고칠 수 있어요.",
-        409,
+    } else {
+      const ownedByMe = Boolean(
+        owner && current.ownerHash && current.ownerHash === owner.hostHash,
       );
+      // 계정이 생기기 전의 응답은 처음 응답한 브라우저(수정 토큰)로 고칠 수 있다
+      const legacyToken =
+        !current.ownerHash &&
+        (await mayChange(request, event, current.editHash, store));
+      if (!manage && !ownedByMe && !legacyToken) {
+        return fail(
+          "이 이름의 응답은 응답한 사람만 고칠 수 있어요. 다른 사람이라면 이름을 조금 다르게 적어 주세요.",
+          409,
+        );
+      }
+      // 예전 응답을 본인이 로그인해서 고치면 그 계정에 묶는다
+      if (legacyToken && owner && !myName && !proxy)
+        meta = { ...current, ownerHash: owner.hostHash };
     }
 
     const response = {
@@ -172,8 +171,19 @@ export async function DELETE(request: Request, ctx: Ctx) {
     if (!event) return fail("모임을 찾을 수 없어요.", 404);
     const current = await store.getResponseMeta(id, name);
     if (current === null) return json({ ok: true });
-    if (!(await mayChange(request, event, current.editHash, store))) {
-      return fail("이 응답은 응답한 기기나 주최자만 지울 수 있어요.", 403);
+    const owner = await accountOf(request, store);
+    const ownedByMe = Boolean(
+      owner && current.ownerHash && current.ownerHash === owner.hostHash,
+    );
+    if (
+      !ownedByMe &&
+      !(await canManage(request, event, store)) &&
+      !(
+        !current.ownerHash &&
+        (await mayChange(request, event, current.editHash, store))
+      )
+    ) {
+      return fail("이 응답은 응답한 사람이나 모임장만 지울 수 있어요.", 403);
     }
     await store.deleteResponse(id, name);
     return json({ ok: true });

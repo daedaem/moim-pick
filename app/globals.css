@@ -2185,3 +2185,16 @@ span.cell.day {
   grid-template-columns: 1fr 1fr;
   gap: 8px;
 }
+
+/* 응답 전 로그인 안내 */
+.login-gate {
+  display: grid;
+  gap: 8px;
+  margin-top: 20px;
+}
+
+.login-gate .btn {
+  display: grid;
+  place-items: center;
+  text-decoration: none;
+}

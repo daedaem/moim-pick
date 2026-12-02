@@ -28,9 +28,15 @@ type StoredResponse = {
   editHash?: string;
   /** 응답한 기기(브라우저)를 나타내는 토큰의 해시. 한 기기에서 여러 번 응답하는 것을 막는 데 쓴다 */
   deviceHash?: string;
+  /** 응답한 계정(모임장 해시). 로그인해서 응답한 경우에만 있다 */
+  ownerHash?: string;
 };
 
-export type ResponseMeta = { editHash: string; deviceHash: string };
+export type ResponseMeta = {
+  editHash: string;
+  deviceHash: string;
+  ownerHash?: string;
+};
 
 interface Store {
   createEvent(event: MoimEvent): Promise<void>;
@@ -45,15 +51,17 @@ interface Store {
   setIndexed(event: MoimEvent, indexed: boolean): Promise<void>;
   /** 검색 목록에 있는 최근 모임들 (최신순) */
   listIndexed(limit: number): Promise<MoimEvent[]>;
-  /** 응답 목록. deviceHash는 서버 안에서만 쓰고 내보내지 않는다 */
+  /** 응답 목록. deviceHash·ownerHash는 서버 안에서만 쓰고 내보내지 않는다 */
   listResponses(
     id: string,
-  ): Promise<(MoimResponse & { deviceHash?: string })[]>;
+  ): Promise<(MoimResponse & { deviceHash?: string; ownerHash?: string })[]>;
   countResponses(id: string): Promise<number>;
   /** 응답이 없으면 null. 있으면 수정 토큰 해시와 기기 해시(예전 응답은 빈 문자열) */
   getResponseMeta(id: string, name: string): Promise<ResponseMeta | null>;
   /** 이 기기로 이미 응답한 이름 (없으면 null) */
   findNameByDevice(id: string, deviceHash: string): Promise<string | null>;
+  /** 이 계정으로 이미 응답한 이름 (없으면 null) */
+  findNameByOwner(id: string, ownerHash: string): Promise<string | null>;
   putResponse(
     id: string,
     response: MoimResponse,
@@ -266,6 +274,7 @@ function redisStore(redis: Redis): Store {
         hidden: value?.hidden === true,
         deviceHash:
           typeof value?.deviceHash === "string" ? value.deviceHash : "",
+        ownerHash: typeof value?.ownerHash === "string" ? value.ownerHash : "",
       }));
     },
     async countResponses(id) {
@@ -274,7 +283,11 @@ function redisStore(redis: Redis): Store {
     async getResponseMeta(id, name) {
       const value = await redis.hget<StoredResponse>(responsesKey(id), name);
       return value
-        ? { editHash: value.editHash ?? "", deviceHash: value.deviceHash ?? "" }
+        ? {
+            editHash: value.editHash ?? "",
+            deviceHash: value.deviceHash ?? "",
+            ownerHash: value.ownerHash ?? "",
+          }
         : null;
     },
     async findNameByDevice(id, deviceHash) {
@@ -287,10 +300,21 @@ function redisStore(redis: Redis): Store {
       );
       return hit ? hit[0] : null;
     },
+    async findNameByOwner(id, ownerHash) {
+      const all = await redis.hgetall<Record<string, StoredResponse>>(
+        responsesKey(id),
+      );
+      if (!all) return null;
+      const hit = Object.entries(all).find(
+        ([, value]) => value?.ownerHash === ownerHash,
+      );
+      return hit ? hit[0] : null;
+    },
     async putResponse(id, response, meta) {
       const value: StoredResponse = {
         editHash: meta.editHash,
         deviceHash: meta.deviceHash,
+        ownerHash: meta.ownerHash ?? "",
         relation: response.relation,
         station: response.station,
         stations: response.stations ?? [],
@@ -471,6 +495,7 @@ function memoryStore(): Store {
         updatedAt: v.updatedAt,
         hidden: v.hidden === true,
         deviceHash: v.deviceHash ?? "",
+        ownerHash: v.ownerHash ?? "",
       }));
     },
     async countResponses(id) {
@@ -479,7 +504,11 @@ function memoryStore(): Store {
     async getResponseMeta(id, name) {
       const value = bucket(id).get(name);
       return value
-        ? { editHash: value.editHash ?? "", deviceHash: value.deviceHash ?? "" }
+        ? {
+            editHash: value.editHash ?? "",
+            deviceHash: value.deviceHash ?? "",
+            ownerHash: value.ownerHash ?? "",
+          }
         : null;
     },
     async findNameByDevice(id, deviceHash) {
@@ -487,10 +516,16 @@ function memoryStore(): Store {
         if (value.deviceHash === deviceHash) return name;
       return null;
     },
+    async findNameByOwner(id, ownerHash) {
+      for (const [name, value] of bucket(id))
+        if (value.ownerHash === ownerHash) return name;
+      return null;
+    },
     async putResponse(id, response, meta) {
       bucket(id).set(response.name, {
         editHash: meta.editHash,
         deviceHash: meta.deviceHash,
+        ownerHash: meta.ownerHash ?? "",
         relation: response.relation,
         station: response.station,
         stations: response.stations ?? [],

@@ -538,7 +538,7 @@ export default function HomePage() {
             </li>
             <li>
               <b>각자 안 되는 날만 눌러요</b>
-              <span>가입 없이 1분이면 끝나요.</span>
+              <span>아이디로 로그인하고 1분이면 끝나요.</span>
             </li>
             <li>
               <b>모두 되는 날과 모일 역을 바로 봐요</b>

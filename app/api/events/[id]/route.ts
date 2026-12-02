@@ -1,5 +1,6 @@
 import { accountName, displayName } from "@/lib/account";
 import {
+  accountOf,
   canManage,
   cleanLine,
   EVENT_ID_PATTERN,
@@ -46,11 +47,17 @@ export async function GET(request: Request, ctx: Ctx) {
     const myDevice = /^[0-9a-f]{20,64}$/.test(deviceToken)
       ? await sha256(deviceToken)
       : "";
+    const viewer = await accountOf(request, store);
     const used = new Set<string>();
     const payload: EventPayload = {
       event: { ...publicEvent(event), slots: eventSlots(event) },
-      responses: responses.map(({ deviceHash, ...r }) => {
-        const mine = Boolean(myDevice && deviceHash === myDevice);
+      responses: responses.map(({ deviceHash, ownerHash, ...r }) => {
+        const ownerMatch = Boolean(
+          viewer && ownerHash && ownerHash === viewer.hostHash,
+        );
+        const mine =
+          ownerMatch ||
+          Boolean(!ownerHash && myDevice && deviceHash === myDevice);
         const masked = Boolean(r.hidden && !manage && !mine);
         let name = r.name;
         if (masked) {
@@ -63,6 +70,7 @@ export async function GET(request: Request, ctx: Ctx) {
           ...r,
           name,
           masked,
+          mine: ownerMatch,
           unavailable: normalizeUnavailable(event, r.unavailable),
         };
       }),

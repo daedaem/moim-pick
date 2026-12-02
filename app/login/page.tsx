@@ -9,6 +9,11 @@ import { readAccountId } from "@/lib/recent";
 const subscribeNever = () => () => {};
 const readJoin = () => window.location.search.includes("join=1");
 const readFromCreate = () => window.location.search.includes("from=create");
+/** 로그인 뒤 돌아갈 곳 (모임 화면만 허용) */
+const readNext = () => {
+  const next = new URLSearchParams(window.location.search).get("next") ?? "";
+  return /^\/e\/[a-z0-9]{8}$/.test(next) ? next : "";
+};
 
 /** 로그인 / 회원가입 화면 */
 export default function LoginPage() {
@@ -25,6 +30,7 @@ export default function LoginPage() {
     readFromCreate,
     () => false,
   );
+  const next = useSyncExternalStore(subscribeNever, readNext, () => "");
 
   return (
     <main className="page">
@@ -44,7 +50,9 @@ export default function LoginPage() {
       <p className="lead">
         {fromCreate
           ? "모임을 만들려면 로그인이 필요해요. 처음이라면 회원가입을 눌러 주세요."
-          : "모임을 만들고 날짜를 확정하는 분만 가입하면 돼요. 초대받아 날짜만 고르는 분은 가입하지 않아도 돼요."}
+          : next
+            ? "로그인하면 바로 모임으로 돌아가요. 처음이라면 회원가입을 눌러 주세요."
+            : "모임을 만들거나 일정을 알려 주려면 로그인해 주세요. 내 응답은 나만 고칠 수 있어요."}
       </p>
 
       {!ready ? (
@@ -52,15 +60,21 @@ export default function LoginPage() {
       ) : account ? (
         <div className="card notice-card">
           <p className="notice-title">{account} 님으로 로그인했어요</p>
-          <Link className="btn primary block" href="/host">
-            내 일정과 모임 보기
+          <Link className="btn primary block" href={next || "/host"}>
+            {next ? "모임으로 돌아가기" : "내 일정과 모임 보기"}
           </Link>
         </div>
       ) : (
         <div className="stack-gap">
           <AccountForm
+            // 주소가 바뀌면(로그인 ↔ 회원가입) 새로 그려서 맞는 탭으로 연다
+            key={join ? "signup" : "login"}
             initialMode={join ? "signup" : "login"}
-            onDone={() => router.replace(fromCreate ? "/" : "/host")}
+            onDone={() => {
+              // 모임으로 돌아갈 때는 새로 불러와서 로그인한 계정 기준으로 다시 그린다
+              if (next) window.location.replace(next);
+              else router.replace(fromCreate ? "/" : "/host");
+            }}
           />
         </div>
       )}

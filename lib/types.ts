@@ -41,6 +41,8 @@ export type MoimResponse = {
   hidden?: boolean;
   /** 화면용: 이 이름이 가려진 것인지 (서버가 채운다) */
   masked?: boolean;
+  /** 화면용: 지금 로그인한 계정의 응답인지 (서버가 채운다) */
+  mine?: boolean;
 };
 
 /** 고를 수 없는 칸의 이유: busy = 모임장 일정, fixed = 모임장의 다른 모임이 그날로 확정됨 */

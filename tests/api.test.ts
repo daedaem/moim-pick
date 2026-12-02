@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { hashPin, newSalt } from "@/lib/account";
+import { sha256 } from "@/lib/api";
 import { getStore } from "@/lib/store";
 import {
   DELETE as deleteAccount,
@@ -361,88 +362,103 @@ describe("후보 날짜 바꾸기", () => {
   });
 });
 
+let seq = 0;
+/** 응답용 계정을 하나 만든다 */
+const member = (name = "참여자") =>
+  signupAs(signup, `m${seq++}_${Date.now() % 100000}`, name, "1004");
+
 describe("응답", () => {
-  it("한 기기에서 한 번만 응답하고, 같은 이름은 본인 기기에서만 고친다", async () => {
+  it("로그인해야 응답할 수 있고, 한 계정은 한 번만 응답한다", async () => {
     const token = await signupAs(signup, "resp_host", "응답장", "3434");
     const { event } = await newEvent(token, "응답 시험");
-    const [d1, d2] = [device(), device()];
     const key = `${event.dates[0]}:L`;
-    const answer = (dev: string, body: Record<string, unknown>, extra = {}) =>
+    const answer = (
+      headers: Record<string, string>,
+      body: Record<string, unknown>,
+    ) =>
       call(putResponse, {
         method: "PUT",
         id: event.id,
         body: { relation: "친구", station: "", unavailable: [], ...body },
-        headers: { "x-device-token": dev, ...extra },
+        headers,
       });
 
-    const first = await answer(d1, {
+    const anon = await answer({ "x-device-token": device() }, { name: "익명" });
+    assert.equal(anon.status, 401);
+
+    const minsu = await member("민수");
+    const first = await answer(host(minsu), {
       name: "민수",
       unavailable: [key, "2099-01-01:L", "x"],
     });
     assert.equal(first.status, 200);
     assert.deepEqual(first.body.response.unavailable, [key]); // 모임에 없는 칸은 버린다
-    const edit = first.body.editToken as string;
+    assert.equal((await answer(host(minsu), { name: "민수2" })).status, 409); // 계정당 한 번
+    assert.equal((await answer(host(minsu), { name: "민수" })).status, 200); // 내 응답은 고칠 수 있다
 
-    assert.equal((await answer(d1, { name: "민수2" })).status, 409); // 같은 기기 두 번째 이름
-    assert.equal((await answer(d2, { name: "민수" })).status, 409); // 다른 기기에서 같은 이름
+    const other = await member("영희");
+    assert.equal((await answer(host(other), { name: "민수" })).status, 409); // 남의 응답은 못 고친다
     assert.equal(
-      (await answer(d1, { name: "민수" }, { "x-edit-token": edit })).status,
+      (await answer(host(other), { name: "영희", relation: "연인" })).status,
+      400,
+    );
+    assert.equal(
+      (await answer(host(other), { name: "영희", station: "없는역" })).status,
+      400,
+    );
+    assert.equal(
+      (
+        await call(removeResponse, {
+          method: "DELETE",
+          id: event.id,
+          body: { name: "민수" },
+          headers: host(other),
+        })
+      ).status,
+      403,
+    );
+
+    // 모임장은 누구 응답이든 고치고, 다른 사람 대신 적을 수 있다
+    assert.equal(
+      (await answer(host(token), { name: "민수", unavailable: [] })).status,
       200,
     );
     assert.equal(
-      (await answer(d2, { name: "영희", relation: "연인" })).status,
-      400,
+      (await answer(host(token), { name: "대신적음", proxy: true })).status,
+      200,
     );
     assert.equal(
-      (await answer(d2, { name: "영희", station: "없는역" })).status,
-      400,
+      (await answer(host(token), { name: "모임장본인" })).status,
+      200,
     );
-
-    const removeByOther = await call(removeResponse, {
-      method: "DELETE",
-      id: event.id,
-      body: { name: "민수" },
-      headers: { "x-device-token": d2 },
-    });
-    assert.equal(removeByOther.status, 403);
   });
 
-  it("다른 기기에서도 '내 응답이에요'로 들어오면 고칠 수 있다", async () => {
-    const token = await signupAs(signup, "claim_host", "주장장", "9191");
-    const { event } = await newEvent(token, "주장 시험");
-    const [first, second, third] = [device(), device(), device()];
-    const put = (
-      dev: string,
-      name: string,
-      extra: Record<string, string> = {},
-    ) =>
-      call(putResponse, {
-        method: "PUT",
-        id: event.id,
-        body: { name, relation: "친구", station: "", unavailable: [] },
-        headers: { "x-device-token": dev, ...extra },
-      });
-    await put(first, "민지");
-    await put(third, "수아");
-    assert.equal((await put(second, "민지")).status, 409); // 그냥은 안 된다
-    const claimed = await put(second, "민지", { "x-claim": "1" });
-    assert.equal(claimed.status, 200);
-    assert.ok(claimed.body.editToken);
-    // 이미 다른 이름으로 응답한 기기는 남의 응답을 가져갈 수 없다
-    assert.equal((await put(third, "민지", { "x-claim": "1" })).status, 409);
-    const all = (await call(getEvent, { id: event.id })).body.responses;
-    assert.equal(all.length, 2); // 응답이 늘지는 않는다
+  it("내 응답에는 mine 표시가 붙는다", async () => {
+    const token = await signupAs(signup, "mine_host", "내것장", "4141");
+    const { event } = await newEvent(token, "내 응답 표시");
+    const me = await member("나야");
+    await call(putResponse, {
+      method: "PUT",
+      id: event.id,
+      body: { name: "나야", relation: "친구", station: "", unavailable: [] },
+      headers: host(me),
+    });
+    const mineFlag = async (headers: Record<string, string>) =>
+      (await call(getEvent, { id: event.id, headers })).body.responses[0].mine;
+    assert.equal(await mineFlag(host(me)), true);
+    assert.equal(await mineFlag(host(await member("남남"))), false);
+    assert.equal(await mineFlag({}), false);
   });
 
   it("장소는 최대 3곳, 음식은 정해진 목록에서만 받는다", async () => {
     const token = await signupAs(signup, "place_host", "장소장", "8989");
     const { event } = await newEvent(token, "장소 시험");
-    const answer = (body: Record<string, unknown>) =>
+    const answer = async (body: Record<string, unknown>) =>
       call(putResponse, {
         method: "PUT",
         id: event.id,
         body: { relation: "친구", unavailable: [], ...body },
-        headers: { "x-device-token": device() },
+        headers: host(await member()),
       });
     const ok = await answer({
       name: "장소많음",
@@ -466,7 +482,6 @@ describe("응답", () => {
       (await answer({ name: "없는역", stations: ["없는역"] })).status,
       400,
     );
-    // 예전 화면처럼 station 하나만 보내도 된다
     const legacy = await answer({ name: "예전화면", station: "교대" });
     assert.deepEqual(legacy.body.response.stations, ["교대"]);
   });
@@ -474,7 +489,7 @@ describe("응답", () => {
   it("'모임장에게만'으로 한 이름은 다른 참여자에게 가려진다", async () => {
     const token = await signupAs(signup, "mask_host", "가림장", "4545");
     const { event } = await newEvent(token, "가림 시험");
-    const [secret, viewer] = [device(), device()];
+    const secret = await member("김민수");
     await call(putResponse, {
       method: "PUT",
       id: event.id,
@@ -485,19 +500,61 @@ describe("응답", () => {
         unavailable: [],
         hidden: true,
       },
-      headers: { "x-device-token": secret },
+      headers: host(secret),
     });
     const names = async (headers: Record<string, string>) =>
       (await call(getEvent, { id: event.id, headers })).body.responses.map(
         (r: { name: string }) => r.name,
       );
-    assert.deepEqual(await names({ "x-device-token": viewer }), ["김*수"]);
-    assert.deepEqual(await names({ "x-device-token": secret }), ["김민수"]); // 본인
+    assert.deepEqual(await names(host(await member("구경"))), ["김*수"]);
+    assert.deepEqual(await names(host(secret)), ["김민수"]); // 본인
     assert.deepEqual(await names(host(token)), ["김민수"]); // 모임장
 
     const raw = (await call(getEvent, { id: event.id })).body.responses[0];
-    assert.equal("deviceHash" in raw, false);
-    assert.equal("editHash" in raw, false);
+    for (const hiddenKey of ["deviceHash", "editHash", "ownerHash"])
+      assert.equal(hiddenKey in raw, false);
+  });
+
+  it("계정이 생기기 전 응답은 처음 응답한 브라우저와 모임장만 고친다", async () => {
+    const token = await signupAs(signup, "legacy_host", "예전장", "5151");
+    const { event } = await newEvent(token, "예전 응답");
+    const store = getStore();
+    const editToken = "e".repeat(48);
+    await store.putResponse(
+      event.id,
+      {
+        name: "옛사람",
+        relation: "친구",
+        station: "",
+        unavailable: [],
+        updatedAt: 1,
+      },
+      { editHash: await sha256(editToken), deviceHash: "", ownerHash: "" },
+    );
+    const put = (headers: Record<string, string>) =>
+      call(putResponse, {
+        method: "PUT",
+        id: event.id,
+        body: {
+          name: "옛사람",
+          relation: "친구",
+          station: "",
+          unavailable: [],
+        },
+        headers,
+      });
+    assert.equal((await put(host(await member("남남")))).status, 409);
+    const self = await member("옛사람");
+    assert.equal(
+      (await put({ ...host(self), "x-edit-token": editToken })).status,
+      200,
+    );
+    // 그 뒤로는 그 계정의 응답이 된다
+    assert.equal(
+      (await call(getEvent, { id: event.id, headers: host(self) })).body
+        .responses[0].mine,
+      true,
+    );
   });
 });
 
@@ -585,7 +642,7 @@ describe("모임장 일정과 확정", () => {
       method: "PUT",
       id: event.id,
       body: { name: "철수", relation: "친구", station: "", unavailable: [] },
-      headers: { "x-device-token": device() },
+      headers: host(await signupAs(signup, "ver_member", "철수", "2020")),
     });
     const after = (await call(getVersion, { id: event.id })).body
       .version as number;

@@ -184,6 +184,7 @@ export default function EventClient() {
   const [unavailable, setUnavailable] = useState<Set<string>>(new Set());
   const [saving, setSaving] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null); // 바꾸는 중인 모임 이름
+  const [claimed, setClaimed] = useState<string[]>([]); // "내 응답이에요"로 고치기 시작한 이름
   const [justSaved, setJustSaved] = useState(false); // 방금 내 응답을 저장함 → 초대 카드
   const [invited, setInvited] = useState(false); // 초대 카드에서 보내기·복사를 눌렀음
   // 방금 만든 모임(?new=1)이면 초대 카드를 먼저 보여 준다
@@ -656,12 +657,26 @@ export default function EventClient() {
 
   /** 이 기기에서 그 응답을 고칠 수 있는지: 응답한 기기이거나 모임장 */
   const canEdit = (target: string) =>
-    Boolean(manage || (event && readEditToken(event.id, target)));
+    Boolean(
+      manage ||
+      claimed.includes(target) ||
+      (event && readEditToken(event.id, target)),
+    );
 
   const authHeaders = (target: string): Record<string, string> => ({
     ...tokenHeaders(id),
     "x-edit-token": event ? readEditToken(event.id, target) : "",
+    // 다른 브라우저에서 "내 응답이에요"로 들어온 경우
+    ...(claimed.includes(target) ? { "x-claim": "1" } : {}),
   });
+
+  /** 다른 브라우저·기기에서 응답했던 사람이 자기 응답을 고치러 들어온다 */
+  function claimAndEdit(target: string) {
+    setClaimed((prev) => (prev.includes(target) ? prev : [...prev, target]));
+    setNameIdea("");
+    setFormError("");
+    startEdit(target);
+  }
 
   function startEdit(target: string) {
     const found = responses.find((r) => r.name === target);
@@ -699,7 +714,7 @@ export default function EventClient() {
         .find((n) => !taken.has(n));
       setNameIdea(idea ?? "");
       setFormError(
-        "이미 같은 이름으로 응답한 사람이 있어요. 다른 사람이라면 이름을 조금 다르게 적어 주세요.",
+        "이미 같은 이름으로 응답한 사람이 있어요. 본인이면 아래 '내 응답 고치기'를, 다른 사람이면 이름을 조금 다르게 적어 주세요.",
       );
       return;
     }
@@ -1101,6 +1116,15 @@ export default function EventClient() {
               <p className="hint">
                 이미 응답한 이름이에요. 계속하면 그 응답을 고쳐요.
               </p>
+            )}
+            {existing && !canEdit(existing.name) && formError && (
+              <button
+                type="button"
+                className="btn primary small idea"
+                onClick={() => claimAndEdit(existing.name)}
+              >
+                &lsquo;{existing.name}&rsquo; 내 응답 고치기
+              </button>
             )}
             {nameIdea && existing && !canEdit(existing.name) && (
               <button
@@ -2113,7 +2137,7 @@ export default function EventClient() {
                         ? `${count}개 불가`
                         : `${count}일 불가`}
                   </span>
-                  {canEdit(r.name) && (
+                  {canEdit(r.name) ? (
                     <button
                       type="button"
                       className="text-btn edit"
@@ -2121,6 +2145,17 @@ export default function EventClient() {
                     >
                       수정
                     </button>
+                  ) : (
+                    !mine &&
+                    !r.masked && (
+                      <button
+                        type="button"
+                        className="text-btn edit"
+                        onClick={() => claimAndEdit(r.name)}
+                      >
+                        내 응답이면 수정
+                      </button>
+                    )
                   )}
                   {manage &&
                     (confirming === r.name ? (
@@ -2147,7 +2182,9 @@ export default function EventClient() {
           <p className="fineprint">
             {manage
               ? "모임장은 이름을 눌러 누구의 응답이든 고칠 수 있어요."
-              : "내 응답은 응답했던 기기에서만 고칠 수 있어요."}
+              : mine
+                ? "내 응답은 이름 옆 '수정'이나 아래 '내 일정 고치기'로 고쳐요."
+                : "이미 응답했는데 내 이름 옆에 '수정'이 안 보이면 '내 응답이면 수정'을 눌러 주세요."}
           </p>
         </section>
       )}

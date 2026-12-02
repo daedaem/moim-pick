@@ -407,6 +407,33 @@ describe("응답", () => {
     assert.equal(removeByOther.status, 403);
   });
 
+  it("다른 기기에서도 '내 응답이에요'로 들어오면 고칠 수 있다", async () => {
+    const token = await signupAs(signup, "claim_host", "주장장", "9191");
+    const { event } = await newEvent(token, "주장 시험");
+    const [first, second, third] = [device(), device(), device()];
+    const put = (
+      dev: string,
+      name: string,
+      extra: Record<string, string> = {},
+    ) =>
+      call(putResponse, {
+        method: "PUT",
+        id: event.id,
+        body: { name, relation: "친구", station: "", unavailable: [] },
+        headers: { "x-device-token": dev, ...extra },
+      });
+    await put(first, "민지");
+    await put(third, "수아");
+    assert.equal((await put(second, "민지")).status, 409); // 그냥은 안 된다
+    const claimed = await put(second, "민지", { "x-claim": "1" });
+    assert.equal(claimed.status, 200);
+    assert.ok(claimed.body.editToken);
+    // 이미 다른 이름으로 응답한 기기는 남의 응답을 가져갈 수 없다
+    assert.equal((await put(third, "민지", { "x-claim": "1" })).status, 409);
+    const all = (await call(getEvent, { id: event.id })).body.responses;
+    assert.equal(all.length, 2); // 응답이 늘지는 않는다
+  });
+
   it("장소는 최대 3곳, 음식은 정해진 목록에서만 받는다", async () => {
     const token = await signupAs(signup, "place_host", "장소장", "8989");
     const { event } = await newEvent(token, "장소 시험");

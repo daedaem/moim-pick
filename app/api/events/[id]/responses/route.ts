@@ -117,6 +117,24 @@ export async function PUT(request: Request, ctx: Ctx) {
         editHash: await sha256(editToken),
         deviceHash: manage ? "" : deviceHash,
       };
+    } else if (
+      !(await mayChange(request, event, current.editHash, store)) &&
+      request.headers.get("x-claim") === "1"
+    ) {
+      // 다른 브라우저·기기에서 "내 응답이에요"로 들어온 경우: 본인 확인 수단이 없어 믿고 열어 준다.
+      // (카톡에서 응답하고 나중에 다른 브라우저로 열면 고칠 방법이 없던 문제)
+      // 단, 이 기기로 이미 다른 이름을 응답했다면 남의 응답까지 고치지는 못한다.
+      if (deviceHash) {
+        const already = await store.findNameByDevice(id, deviceHash);
+        if (already && already !== name) {
+          return fail(
+            `이 기기에서는 이미 '${already}' 이름으로 응답했어요. 그 응답을 고쳐 주세요.`,
+            409,
+          );
+        }
+      }
+      editToken = newAdminToken();
+      meta = { editHash: await sha256(editToken), deviceHash };
     } else if (!(await mayChange(request, event, current.editHash, store))) {
       return fail(
         "이미 같은 이름으로 응답한 사람이 있어요. 다른 사람이라면 이름을 조금 다르게 적어 주세요. 본인이라면 응답했던 기기에서 고칠 수 있어요.",
